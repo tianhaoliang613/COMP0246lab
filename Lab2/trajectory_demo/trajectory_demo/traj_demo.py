@@ -4,6 +4,7 @@ import numpy as np
 from typing import Optional, Tuple
 from numpy.typing import NDArray
 import os
+import time
 
 from sensor_msgs.msg import JointState
 from tf2_ros import TransformBroadcaster
@@ -114,6 +115,10 @@ class TrajDemo(Node):
         self.get_logger().info(f"got traj cfg:\n{self.traj_cfg}")
 
         # TODO: modify to create a datastructure to store joint positions and cartesian positions along the trajectory
+        self.joint_positions_history = []
+        self.cartesian_positions_history = []
+        self.joint_velocities_history = []
+
 
     def joint_state_callback(self, msg: JointState):
         """Callback for the joint states of the robot arm. It will get joint positions and velocities, and eventually the cartesian position of the end-effector and save this. It allows initializes the trajectory once the first joint state message comes through.
@@ -133,8 +138,13 @@ class TrajDemo(Node):
             self.current_joint_position
         ), self.kdl_to_np(self.current_joint_velocity)
         # TODO: modify to save position and velocities into some array to plot later
+        self.joint_positions_history.append(joint_pos)
+        self.joint_velocities_history.append(joint_vel)
 
         # TODO: modify to save the position of end effector using get_ee_pos_ros
+        ee_pos = self.get_ee_pos_ros()
+        if ee_pos is not None:
+            self.cartesian_positions_history.append(ee_pos)
 
         # we do this after we have our first callback to have current joint positions
         if not self.created_traj:
@@ -169,10 +179,16 @@ class TrajDemo(Node):
             Tuple[float]: position, 3 dimensional.
         """
         # TODO: Modify this to get current position of the robot's end effector using the TF2 Library
+        BASE = self.base_link
+        EE = self.ee_link
+        try:
+            t = self.tf_buffer.lookup_transform(BASE, EE, rclpy.time.Time())
+            pos = [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z]
+            return pos
+        except TransformException as e:
+            self.get_logger().info(f"TransformException: {e}")
+            return None
 
-        pos = [0.0, 0.0, 0.0]
-
-        return pos
 
     def get_joint_pos(
         self,
@@ -240,12 +256,10 @@ class TrajDemo(Node):
 
         for waypoint in cartesian_waypoints:
             pos = waypoint["position"]
-            time_sec = waypoint["time"] + time_since_start
-            assert type(time_sec) == float, type(time)
+            seg = float(waypoint["time"])
             assert len(pos) == 3
-            goal_times.append(time_sec)
-            time_since_start += time_sec
-
+            time_since_start += seg
+            goal_times.append(time_since_start)
             cur_joint_pos = self.get_joint_pos(cur_joint_pos, pos)
             goal_positions.append(cur_joint_pos)
 
@@ -253,14 +267,54 @@ class TrajDemo(Node):
         # note, populate the header with the relevant frame id and timestamp, in addition to the trajectory
 
         joint_traj = JointTrajectory()
+        joint_traj.header.stamp = self.get_clock().now().to_msg()
+        joint_traj.header.frame_id = self.base_link
+        joint_traj.joint_names = self.traj_cfg["joint_names"]
+
+        for i, pos in enumerate(goal_positions):
+            point = JointTrajectoryPoint()
+            point.positions = pos  
+            point.time_from_start = Duration(seconds=goal_times[i]).to_msg() 
+            joint_traj.points.append(point)
+
         return joint_traj
 
     def plot_joint_traj(self):
         """Helper function to plot the desired results from following the trajectory. Will be called once the process is interupted via a Keyboard Interupt."""
-
-        # TODO: populate this method to use the datastructure you created for joint positions
         fig = plt.figure()
         ax = fig.add_subplot(projection="3d")
+
+        if len(self.cartesian_positions_history) > 0:
+            # 裁剪到“首次进入第一个路点阈值”之后
+            traj = np.array(self.cartesian_positions_history, dtype=float)
+            first_target = np.array(self.traj_cfg["waypoints"]["cartesion"][0]["position"], dtype=float)
+            start_tol = 0.02  # 2 cm
+            d = np.linalg.norm(traj - first_target, axis=1)
+            idx0 = next((i for i, di in enumerate(d) if di <= start_tol), 0)
+            traj = traj[idx0:]
+
+            if traj.shape[0] > 0:
+                xs, ys, zs = traj[:, 0], traj[:, 1], traj[:, 2]
+                ax.plot(xs, ys, zs, label='End Effector Trajectory')
+
+                # 用裁剪后的轨迹作为真实起点/终点
+                start_x, start_y, start_z = traj[0]
+                ax.scatter([start_x], [start_y], [start_z],
+                        color='green', s=80, marker='o', label='Start', zorder=5)
+                ax.text(start_x, start_y, start_z, ' Start', color='green')
+
+                end_x, end_y, end_z = traj[-1]
+                ax.scatter([end_x], [end_y], [end_z],
+                        color='red', s=100, marker='X', label='End', zorder=6)
+                ax.text(end_x, end_y, end_z, ' End', color='red')
+
+
+        ax.set_xlabel('X (m)')
+        ax.set_ylabel('Y (m)')
+        ax.set_zlabel('Z (m)')
+        ax.set_title('End Effector Cartesian Trajectory')
+        ax.legend()
+        ax.grid(True)
 
         plt.show()
 
