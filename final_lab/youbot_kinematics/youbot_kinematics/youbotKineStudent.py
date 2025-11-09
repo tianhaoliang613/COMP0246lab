@@ -74,11 +74,26 @@ class YoubotKinematicStudent(YoubotKinematicBase):
         # TODO: create the jacobian matrix
 
         # Your code starts here ----------------------------
-
+        
         # For your solution to match the KDL Jacobian, z0 needs to be set [0, 0, -1] instead of [0, 0, 1], since that is how its defined in the URDF.
         # Both are correct.
         # Your code starts here ----------------------------
-        raise NotImplementedError
+        #raise NotImplementedError
+        jacobian = np.zeros((6, 5)) #cause we have 5 joints
+        T0_e = self.forward_kinematics(joint)
+        o_e = T0_e[:3, 3]
+        for i in range(5):
+            if i == 0:
+                o_iminus1 = np.array([0.0, 0.0, 0.0])
+                z0_iminus1 = np.array([0.0, 0.0, -1.0])
+            else:
+                T0_iminus1 = self.forward_kinematics(joint,up_to_joint=i)
+                R0_iminus1 = T0_iminus1[:3, :3]
+                z0_iminus1 = R0_iminus1[:, 2]
+                o_iminus1 = T0_iminus1[:3, 3]
+            J_pi = np.cross(z0_iminus1, o_e - o_iminus1)
+            J_oi = z0_iminus1
+            jacobian[:, i] = np.concatenate((J_pi, J_oi))
         # Your code ends here ------------------------------
         assert jacobian.shape == (6, 5)
         return jacobian
@@ -98,7 +113,12 @@ class YoubotKinematicStudent(YoubotKinematicBase):
         assert len(joint) == 5
         # TODO: Implement this
         # Your code starts here ----------------------------
-        raise NotImplementedError
+        #raise NotImplementedError
+        J = self.get_jacobian(joint)
+        J_transpose_J = J.T @ J   #because J is 6x5, J.T is 5x6, so J_transpose_J is 5x5 
+        determinant = np.linalg.det(J_transpose_J)
+        epsilon = 1e-6
+        singularity = abs(determinant)< epsilon
         # Your code ends here ------------------------------
         assert isinstance(singularity, bool)
         return singularity

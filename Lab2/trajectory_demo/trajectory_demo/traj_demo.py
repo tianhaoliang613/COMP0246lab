@@ -118,6 +118,8 @@ class TrajDemo(Node):
         self.joint_positions_history = []
         self.cartesian_positions_history = []
         self.joint_velocities_history = []
+        self.orientation_history_rpy = []
+        self.start_time = None
 
 
     def joint_state_callback(self, msg: JointState):
@@ -142,15 +144,19 @@ class TrajDemo(Node):
         self.joint_velocities_history.append(joint_vel)
 
         # TODO: modify to save the position of end effector using get_ee_pos_ros
-        ee_pos = self.get_ee_pos_ros()
-        if ee_pos is not None:
+        ee_data = self.get_ee_pos_ros()  #include orientation and position
+ 
+        if ee_data is not None:
+            ee_pos, ee_rot_quat = ee_data
             self.cartesian_positions_history.append(ee_pos)
+            self.orientation_history_rpy.append(self.quaternion_to_rpy(ee_rot_quat))
 
         # we do this after we have our first callback to have current joint positions
         if not self.created_traj:
             joint_traj = self.create_traj()
             self.traj_publisher.publish(joint_traj)
             self.created_traj = True
+            self.start_time = time.time()
 
     def kdl_to_np(self, data: PyKDL.JntArray) -> NDArray:
         """Helper Function to go from KDL arrays to numpy arrays
@@ -172,6 +178,18 @@ class TrajDemo(Node):
                 mat[i] = data[i]
         return mat
 
+    def quaternion_to_rpy(self, quat: Quaternion) -> Tuple[float, float, float]:
+        """Helper Function to convert Quaternion to RPY
+
+        Args:
+            quat (Quaternion): desired Quaternion to convert
+
+        Returns:
+            Tuple[float, float, float]: converted RPY
+        """
+        kdl_quat = PyKDL.Rotation.Quaternion(quat.x, quat.y, quat.z, quat.w)
+        return kdl_quat.GetRPY()
+
     def get_ee_pos_ros(self) -> Tuple[float]:
         """FK function that uses TF2 ROS to do forward kinematics and return world coordinates of the end effector.
 
@@ -184,7 +202,8 @@ class TrajDemo(Node):
         try:
             t = self.tf_buffer.lookup_transform(BASE, EE, rclpy.time.Time())
             pos = [t.transform.translation.x, t.transform.translation.y, t.transform.translation.z]
-            return pos
+            rot_quat = t.transform.rotation
+            return pos,rot_quat
         except TransformException as e:
             self.get_logger().info(f"TransformException: {e}")
             return None
@@ -251,16 +270,17 @@ class TrajDemo(Node):
 
         goal_positions = []
         goal_times = []
-
+        
         time_since_start = 0.0
 
         for waypoint in cartesian_waypoints:
             pos = waypoint["position"]
+            orientation = waypoint.get("orientation", None)
             seg = float(waypoint["time"])
             assert len(pos) == 3
             time_since_start += seg
             goal_times.append(time_since_start)
-            cur_joint_pos = self.get_joint_pos(cur_joint_pos, pos)
+            cur_joint_pos = self.get_joint_pos(cur_joint_pos, pos,target_orientation=orientation)
             goal_positions.append(cur_joint_pos)
 
         # TODO: instantiate a JointTrajectory message, populate it, and publish it via the publisher class member
@@ -318,6 +338,43 @@ class TrajDemo(Node):
 
         plt.show()
 
+    def plot_orientation_traj(self):
+        """绘制末端执行器姿态 (RPY) 随时间变化的轨迹。"""
+        self.get_logger().info("--- Plotting orientation trajectory ---")
+        if not self.orientation_history_rpy:
+            self.get_logger().warning("No orientation data recorded, cannot plot orientation.")
+            return
+        
+        # 创建一个包含3个上下排列的子图的图形
+        fig, axes = plt.subplots(3, 1, sharex=True)
+        fig.suptitle('End Effector Orientation (RPY) Trajectory')
+        
+        # 使用 zip(*...) 的技巧来把 [(r1,p1,y1), (r2,p2,y2), ...] 转换成 ([r1,r2,...], [p1,p2,...], [y1,y2,...])
+        rolls, pitches, yaws = zip(*self.orientation_history_rpy)
+        
+        time_steps = range(len(rolls))
+
+        # 绘制 Roll
+        axes[0].plot(time_steps, rolls, label='Roll')
+        axes[0].set_ylabel('Roll (rad)')
+        axes[0].grid(True)
+        axes[0].legend()
+
+        # 绘制 Pitch
+        axes[1].plot(time_steps, pitches, label='Pitch')
+        axes[1].set_ylabel('Pitch (rad)')
+        axes[1].grid(True)
+        axes[1].legend()
+
+        # 绘制 Yaw
+        axes[2].plot(time_steps, yaws, label='Yaw')
+        axes[2].set_ylabel('Yaw (rad)')
+        axes[2].set_xlabel('Time step')
+        axes[2].grid(True)
+        axes[2].legend()
+
+        plt.show()
+
 
 def main(args=None):
     rclpy.init(args=args)
@@ -326,9 +383,16 @@ def main(args=None):
     try:
         rclpy.spin(traj_demo)
     except KeyboardInterrupt:
+        if traj_demo.start_time is not None:
+            end_time = time.time()
+            duration = end_time - traj_demo.start_time
+            traj_demo.get_logger().info(
+                f"--- Trajectory execution took: {duration:.2f} seconds. ---"
+            )
         pass
 
     traj_demo.plot_joint_traj()
+    traj_demo.plot_orientation_traj()
     # Destroy the node explicitly
     # (optional - otherwise it will be done automatically
     # when the garbage collector destroys the node object)

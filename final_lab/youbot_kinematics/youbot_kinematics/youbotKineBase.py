@@ -120,7 +120,29 @@ class YoubotKinematicBase(Node):
         A = np.zeros((4, 4))
 
         # TODO: implement a method to get the transform matrix using DH Parameters
-        raise NotImplementedError
+        #raise NotImplementedError 
+        cos_theta = np.cos(theta)
+        sin_theta = np.sin(theta)
+        cos_alpha = np.cos(alpha)
+        sin_alpha = np.sin(alpha)
+        A[0, 0] = cos_theta
+        A[0, 1] = -sin_theta * cos_alpha
+        A[0, 2] = sin_theta * sin_alpha
+        A[0, 3] = a * cos_theta
+        A[1, 0] = sin_theta
+        A[1, 1] = cos_theta * cos_alpha
+        A[1, 2] = -cos_theta * sin_alpha
+        A[1, 3] = a * sin_theta
+        A[2, 0] = 0
+        A[2, 1] = sin_alpha
+        A[2, 2] = cos_alpha
+        A[2, 3] = d
+        A[3, 0] = 0
+        A[3, 1] = 0
+        A[3, 2] = 0
+        A[3, 3] = 1
+
+
         assert isinstance(A, np.ndarray), "Output wasn't of type ndarray"
         assert A.shape == (4, 4), "Output had wrong dimensions"
         return A
@@ -142,5 +164,25 @@ class YoubotKinematicBase(Node):
         # TODO: Implement a method to convert from a 4x4 transformation matrix to a translation and rodrigues vector
 
         p = np.empty(6, float)
-        raise NotImplementedError
+        #raise NotImplementedError
+        translation = T[:3, 3]
+        q = rotmat2q(T)
+        w, x, y, z = q[0], q[1], q[2], q[3]
+
+        w_clipped = np.clip(w, -1.0, 1.0)
+        theta = 2 * np.arccos(w_clipped)
+        
+        # Handle small angle case to avoid division by zero
+        if abs(theta) < 1e-6:
+            # For small angles, rodrigues vector is approximately [x, y, z] * 2
+            rodrigues = 2 * np.array([x, y, z])
+        else:
+            sin_half_theta = np.sin(theta / 2)
+            if abs(sin_half_theta) < 1e-10:
+                rodrigues = np.array([0.0, 0.0, 0.0])
+            else:
+                axis = np.array([x, y, z]) / sin_half_theta
+                rodrigues = theta * axis
+        
+        p = np.concatenate((translation, rodrigues))
         return p
